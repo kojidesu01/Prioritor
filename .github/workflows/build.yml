@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: prioritor-android-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -19,6 +23,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+
+      - name: Cache Gradle dependencies
+        uses: gradle/actions/setup-gradle@v4
 
       - uses: subosito/flutter-action@v2
         with:
@@ -94,16 +101,48 @@ jobs:
         working-directory: ${{ env.PROJECT_DIR }}
         run: flutter test
 
-      - name: Show signing certificate fingerprints for OAuth
-        working-directory: ${{ env.PROJECT_DIR }}/android
-        run: ./gradlew signingReport
-
       - name: Build APK
         working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
         run: |
-          flutter build apk --release
+          set -euo pipefail
+          build_log="$RUNNER_TEMP/prioritor-apk-build.log"
+          for attempt in 1 2; do
+            set +e
+            flutter build apk --release 2>&1 | tee "$build_log"
+            statuses=("${PIPESTATUS[@]}")
+            set -e
+            if (( statuses[1] != 0 )); then
+              exit "${statuses[1]}"
+            fi
+            result="${statuses[0]}"
+            if (( result == 0 )); then
+              break
+            fi
+            # Retry only transient dependency transport failures, once after cooldown.
+            # Compilation, signing, missing dependencies and other failures keep their exit code.
+            if (( attempt == 2 )) ||
+               ! grep -Eiq 'Received status code (429|502|503|504)|HTTP(/[^ ]+)? (429|502|503|504)|java\.net\.(SocketTimeoutException|ConnectException)|Read timed out|Connection timed out|Temporary failure in name resolution|Could not resolve host' "$build_log" ||
+               ! grep -Eiq 'Could not (GET|HEAD|resolve|download)|Could not get resource' "$build_log"; then
+              exit "$result"
+            fi
+            delay=$((90 + RANDOM % 31))
+            echo "Temporary dependency download failure. Waiting ${delay}s before one retry."
+            sleep "$delay"
+          done
+          test -s build/app/outputs/flutter-apk/app-release.apk
           mkdir -p "$GITHUB_WORKSPACE/apk"
           cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/apk/Prioritor.apk"
+
+      - name: Show signing certificate fingerprints for OAuth
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -n "$sdk_root" || { echo 'Android SDK path is missing.' >&2; exit 1; }
+          signer="$(find "$sdk_root/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -x "$signer" || { echo 'apksigner is missing from Android SDK build-tools.' >&2; exit 1; }
+          "$signer" verify --print-certs "$GITHUB_WORKSPACE/apk/Prioritor.apk"
 
       - uses: actions/upload-artifact@v4
         with:
