@@ -22,7 +22,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - name: Cache Gradle dependencies
         uses: gradle/actions/setup-gradle@v4
@@ -30,6 +30,12 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+
+      - name: Select Java 21 for Flutter
+        run: |
+          flutter config --jdk-dir="$JAVA_HOME"
+          java -version
+          flutter doctor -v
 
       - name: Extract source
         run: unzip -o MyFocus-V1.zip -d source
@@ -56,6 +62,7 @@ jobs:
           if [ -f prepare_android.py ]; then
             python3 prepare_android.py
           fi
+
           rm -f test/widget_test.dart
 
           printf 'analyzer:\n  exclude:\n    - build/**\n' > analysis_options.yaml
@@ -73,22 +80,44 @@ jobs:
           python3 - <<'PYTHON'
           import base64, os
           from pathlib import Path
-          names = ['KEYSTORE_BASE64', 'STORE_PASSWORD', 'KEY_ALIAS', 'KEY_PASSWORD']
+
+          names = [
+              'KEYSTORE_BASE64',
+              'STORE_PASSWORD',
+              'KEY_ALIAS',
+              'KEY_PASSWORD'
+          ]
+
           values = [os.environ.get(n, '') for n in names]
+
           if any(values) and not all(values):
-              raise SystemExit('Configure all four PRIORITOR signing secrets or none.')
+              raise SystemExit(
+                  'Configure all four PRIORITOR signing secrets or none.'
+              )
+
           if all(values):
               key = Path(os.environ['RUNNER_TEMP']) / 'prioritor-signing.jks'
-              key.write_bytes(base64.b64decode(values[0], validate=True))
+              key.write_bytes(
+                  base64.b64decode(values[0], validate=True)
+              )
               key.chmod(0o600)
-              mapped = {'PRIORITOR_STORE_FILE': str(key), 'PRIORITOR_STORE_PASSWORD': values[1], 'PRIORITOR_KEY_ALIAS': values[2], 'PRIORITOR_KEY_PASSWORD': values[3]}
+
+              mapped = {
+                  'PRIORITOR_STORE_FILE': str(key),
+                  'PRIORITOR_STORE_PASSWORD': values[1],
+                  'PRIORITOR_KEY_ALIAS': values[2],
+                  'PRIORITOR_KEY_PASSWORD': values[3]
+              }
+
               with open(os.environ['GITHUB_ENV'], 'a') as out:
                   for name, value in mapped.items():
                       if '\n' in value or '\r' in value:
-                          raise SystemExit('Signing settings cannot contain newlines.')
+                          raise SystemExit(
+                              'Signing settings cannot contain newlines.'
+                          )
                       out.write(f'{name}={value}\n')
           else:
-              print('Using default debug signing. For upgrades/OAuth across builds, configure a persistent keystore. See SETUP_V2.2.md.')
+              print('Using default debug signing.')
           PYTHON
 
       - name: Install dependencies
@@ -108,43 +137,64 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           build_log="$RUNNER_TEMP/prioritor-apk-build.log"
+
           for attempt in 1 2; do
             set +e
             flutter build apk --release 2>&1 | tee "$build_log"
             statuses=("${PIPESTATUS[@]}")
             set -e
+
             if (( statuses[1] != 0 )); then
               exit "${statuses[1]}"
             fi
+
             result="${statuses[0]}"
+
             if (( result == 0 )); then
               break
             fi
-            # Retry only transient dependency transport failures, once after cooldown.
-            # Compilation, signing, missing dependencies and other failures keep their exit code.
+
             if (( attempt == 2 )) ||
                ! grep -Eiq 'Received status code (429|502|503|504)|HTTP(/[^ ]+)? (429|502|503|504)|java\.net\.(SocketTimeoutException|ConnectException)|Read timed out|Connection timed out|Temporary failure in name resolution|Could not resolve host' "$build_log" ||
                ! grep -Eiq 'Could not (GET|HEAD|resolve|download)|Could not get resource' "$build_log"; then
               exit "$result"
             fi
+
             delay=$((90 + RANDOM % 31))
-            echo "Temporary dependency download failure. Waiting ${delay}s before one retry."
+            echo "Temporary dependency download failure. Retrying in ${delay}s."
             sleep "$delay"
           done
-          test -s build/app/outputs/flutter-apk/app-release.apk
-          mkdir -p "$GITHUB_WORKSPACE/apk"
-          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/apk/Prioritor.apk"
 
-      - name: Show signing certificate fingerprints for OAuth
+          test -s build/app/outputs/flutter-apk/app-release.apk
+
+          mkdir -p "$GITHUB_WORKSPACE/apk"
+
+          cp build/app/outputs/flutter-apk/app-release.apk \
+            "$GITHUB_WORKSPACE/apk/Prioritor.apk"
+
+      - name: Verify APK signing certificate
         shell: bash
         run: |
           set -euo pipefail
+
           sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
-          test -n "$sdk_root" || { echo 'Android SDK path is missing.' >&2; exit 1; }
+
+          test -n "$sdk_root" || {
+            echo 'Android SDK path is missing.' >&2
+            exit 1
+          }
+
           signer="$(find "$sdk_root/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
-          test -x "$signer" || { echo 'apksigner is missing from Android SDK build-tools.' >&2; exit 1; }
-          "$signer" verify --print-certs "$GITHUB_WORKSPACE/apk/Prioritor.apk"
+
+          test -x "$signer" || {
+            echo 'apksigner is missing.' >&2
+            exit 1
+          }
+
+          "$signer" verify --print-certs \
+            "$GITHUB_WORKSPACE/apk/Prioritor.apk"
 
       - uses: actions/upload-artifact@v4
         with:
