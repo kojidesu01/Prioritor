@@ -53,7 +53,9 @@ jobs:
           cp -r "$temp_dir/myfocus/android" .
           rm -rf "$temp_dir"
 
-          python3 prepare_android.py
+          if [ -f prepare_android.py ]; then
+            python3 prepare_android.py
+          fi
           rm -f test/widget_test.dart
 
           printf 'analyzer:\n  exclude:\n    - build/**\n' > analysis_options.yaml
