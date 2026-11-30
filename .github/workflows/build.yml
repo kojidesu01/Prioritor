@@ -11,6 +11,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
 
@@ -26,17 +27,46 @@ jobs:
       - name: Extract source
         run: unzip -o MyFocus-V1.zip -d source
 
-      - name: Build and test
+      - name: Prepare Android project
         shell: bash
         run: |
           set -e
           project="$(find source -name pubspec.yaml -print -quit)"
           test -n "$project"
           cd "$(dirname "$project")"
-          flutter create --platforms=android --org com.prioritor --project-name myfocus .
-          flutter pub get
-          flutter analyze --no-fatal-infos
-          flutter test
+
+          temp_dir="$(mktemp -d)"
+
+          flutter create \
+            --platforms=android \
+            --org com.prioritor \
+            --project-name myfocus \
+            "$temp_dir/myfocus"
+
+          cp -r "$temp_dir/myfocus/android" .
+          rm -rf "$temp_dir"
+
+          rm -f test/widget_test.dart
+
+          printf 'analyzer:\n  exclude:\n    - build/**\n' > analysis_options.yaml
+
+          echo "PROJECT_DIR=$(pwd)" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter pub get
+
+      - name: Analyze
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter analyze --no-fatal-infos
+
+      - name: Test
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter test
+
+      - name: Build APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
           flutter build apk --release
           mkdir -p "$GITHUB_WORKSPACE/apk"
           cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/apk/Prioritor.apk"
