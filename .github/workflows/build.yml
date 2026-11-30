@@ -46,11 +46,41 @@ jobs:
           cp -r "$temp_dir/myfocus/android" .
           rm -rf "$temp_dir"
 
+          python3 prepare_android.py
           rm -f test/widget_test.dart
 
           printf 'analyzer:\n  exclude:\n    - build/**\n' > analysis_options.yaml
 
           echo "PROJECT_DIR=$(pwd)" >> "$GITHUB_ENV"
+
+      - name: Prepare optional persistent signing
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.PRIORITOR_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.PRIORITOR_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.PRIORITOR_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.PRIORITOR_KEY_PASSWORD }}
+        run: |
+          python3 - <<'PYTHON'
+          import base64, os
+          from pathlib import Path
+          names = ['KEYSTORE_BASE64', 'STORE_PASSWORD', 'KEY_ALIAS', 'KEY_PASSWORD']
+          values = [os.environ.get(n, '') for n in names]
+          if any(values) and not all(values):
+              raise SystemExit('Configure all four PRIORITOR signing secrets or none.')
+          if all(values):
+              key = Path(os.environ['RUNNER_TEMP']) / 'prioritor-signing.jks'
+              key.write_bytes(base64.b64decode(values[0], validate=True))
+              key.chmod(0o600)
+              mapped = {'PRIORITOR_STORE_FILE': str(key), 'PRIORITOR_STORE_PASSWORD': values[1], 'PRIORITOR_KEY_ALIAS': values[2], 'PRIORITOR_KEY_PASSWORD': values[3]}
+              with open(os.environ['GITHUB_ENV'], 'a') as out:
+                  for name, value in mapped.items():
+                      if '\n' in value or '\r' in value:
+                          raise SystemExit('Signing settings cannot contain newlines.')
+                      out.write(f'{name}={value}\n')
+          else:
+              print('Using default debug signing. For upgrades/OAuth across builds, configure a persistent keystore. See SETUP_V2.2.md.')
+          PYTHON
 
       - name: Install dependencies
         working-directory: ${{ env.PROJECT_DIR }}
@@ -64,6 +94,10 @@ jobs:
         working-directory: ${{ env.PROJECT_DIR }}
         run: flutter test
 
+      - name: Show signing certificate fingerprints for OAuth
+        working-directory: ${{ env.PROJECT_DIR }}/android
+        run: ./gradlew signingReport
+
       - name: Build APK
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
@@ -75,3 +109,8 @@ jobs:
         with:
           name: Prioritor-APK
           path: apk/Prioritor.apk
+
+      - name: Remove temporary signing file
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/prioritor-signing.jks"
