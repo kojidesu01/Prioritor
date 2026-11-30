@@ -1,0 +1,47 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Extract source
+        run: unzip -o MyFocus-V1.zip -d source
+
+      - name: Build and test
+        shell: bash
+        run: |
+          set -e
+          project="$(find source -name pubspec.yaml -print -quit)"
+          test -n "$project"
+          cd "$(dirname "$project")"
+          flutter create --platforms=android --org com.prioritor --project-name myfocus .
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test
+          flutter build apk --release
+          mkdir -p "$GITHUB_WORKSPACE/apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/apk/Prioritor.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Prioritor-APK
+          path: apk/Prioritor.apk
